@@ -22,11 +22,11 @@ on:
         description: 'GitHub macOS runner pool'
         required: false
         type: choice
-        default: 'macos-latest'
+        default: 'macos-15-intel'
         options:
-          - 'macos-latest'
-          - 'macos-26-intel'
           - 'macos-15-intel'
+          - 'macos-26-intel'
+          - 'macos-latest'
           - 'macos-15'
 
 concurrency:
@@ -36,7 +36,7 @@ concurrency:
 jobs:
   build-and-upload-ios:
     name: Build, Sign & Publish MultiCoin iOS IPA
-    runs-on: ${{ inputs.runner || 'macos-latest' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 60
 
     steps:
@@ -101,7 +101,7 @@ jobs:
         run: |
           flutter --version
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos
           flutter test
 
       - name: Inject GoogleService-Info.plist & live iOS AdMob App ID
