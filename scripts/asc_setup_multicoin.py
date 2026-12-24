@@ -87,10 +87,12 @@ APP_METADATA = {
         "All cloud sessions and virtualized hashrate allocations execute remotely on cloud infrastructure. "
         "MultiCoin never performs on-device cryptocurrency mining, never requests wallet seed phrases "
         "or private keys, and never guarantees financial returns.\n\n"
-        "Subscriptions automatically renew unless canceled at least 24 hours before the end of the "
-        "current period in your Apple Account Settings.\n"
+        "Payment is charged to your Apple ID account upon confirmation of purchase. Subscriptions "
+        "automatically renew unless canceled at least 24 hours before the end of the current "
+        "billing period. You can manage or cancel subscriptions anytime in your Apple Account Settings.\n\n"
         "Privacy Policy: https://multicoin-api.genxappstudio.cloud/privacy_policy\n"
-        "Terms of Use: https://multicoin-api.genxappstudio.cloud/terms_conditions\n"
+        "Terms of Use (EULA): https://www.apple.com/legal/internet-services/itunes/dev/stdeula/\n"
+        "Service Terms: https://multicoin-api.genxappstudio.cloud/terms_conditions\n"
         "Support: support@multicoin.cloud"
     ),
     "supportUrl": "https://multicoin-api.genxappstudio.cloud/privacy_policy",
