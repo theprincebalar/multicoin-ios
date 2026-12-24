@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "437710320465",
+    "project_id": "multi-coin-ccd85",
+    "storage_bucket": "multi-coin-ccd85.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:437710320465:android:61f69afbfef03079d05970",
+        "android_client_info": {
+          "package_name": "com.multicoin.bitcoin.miner.btc.mining.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "437710320465-qpdn2ij2mlpouimslr203a55dq4g8d41.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAYmW7YPi_UAlO-NDdf5rEd3ITu3dw23iE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "437710320465-qpdn2ij2mlpouimslr203a55dq4g8d41.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -1,0 +1,50 @@
+name: multicoin_app
+description: "MultiCoin — Multi-Asset Cloud Hashrate, Live Market & ASIC Analytics Suite."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.1
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  http: ^1.6.0
+  intl: ^0.20.3
+  shared_preferences: ^2.5.6
+  fluttertoast: ^10.0.2
+  google_mobile_ads: ^9.1.0
+  firebase_core: ^3.12.1
+  firebase_analytics: ^11.4.4
+  firebase_messaging: ^15.2.4
+  purchases_flutter: ^10.0.0
+  webview_flutter: ^4.14.1
+  in_app_review: ^2.0.10
+  app_tracking_transparency: ^2.0.6
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+
+  assets:
+    - assets/brand/
+    - assets/hardware/
+
+  fonts:
+    - family: Poppins
+      fonts:
+        - asset: assets/fonts/Poppins-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Poppins-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Poppins-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Poppins-Bold.ttf
+          weight: 800
+        - asset: assets/fonts/Poppins-Bold.ttf
+          weight: 900

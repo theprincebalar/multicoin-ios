@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launch_background_color">#F6F5FF</color>
+    <color name="ic_launcher_background">#4E23CC</color>
+    <color name="notification_accent_color">#6C3BFF</color>
+</resources>

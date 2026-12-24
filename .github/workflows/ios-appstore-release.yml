@@ -1,0 +1,305 @@
+name: MultiCoin iOS App Store Release (Zero-Mac CI)
+
+on:
+  workflow_dispatch:
+    inputs:
+      upload_to_app_store:
+        description: 'Publish signed .ipa directly to App Store Connect / TestFlight'
+        required: true
+        type: boolean
+        default: true
+      build_name:
+        description: 'App version override (leave blank to use pubspec.yaml, e.g. 1.0.0)'
+        required: false
+        type: string
+        default: ''
+      build_number:
+        description: 'Build number override (leave blank to auto-increment via github.run_number)'
+        required: false
+        type: string
+        default: ''
+
+concurrency:
+  group: multicoin-ios-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-upload-ios:
+    name: Build, Sign & Publish MultiCoin iOS IPA
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26 (iOS 26 SDK)
+        run: |
+          echo "Available Xcode installations:"
+          ls -d /Applications/Xcode* || true
+          LATEST_XCODE=$(find /Applications -maxdepth 1 -name "Xcode_26*.app" | sort -V | tail -n 1 || true)
+          if [ -n "$LATEST_XCODE" ]; then
+            echo "Selecting $LATEST_XCODE..."
+            sudo xcode-select -s "$LATEST_XCODE/Contents/Developer"
+          elif [ -d "/Applications/Xcode_26.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_26.app/Contents/Developer
+          fi
+          xcodebuild -version
+
+      - name: Validate required GitHub Secrets
+        env:
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          CERTIFICATE_PRIVATE_KEY: ${{ secrets.CERTIFICATE_PRIVATE_KEY }}
+          GOOGLE_SERVICE_INFO_PLIST_BASE64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+          IOS_ADMOB_APP_ID: ${{ secrets.IOS_ADMOB_APP_ID }}
+          REVENUECAT_APPLE_API_KEY: ${{ secrets.REVENUECAT_APPLE_API_KEY }}
+        run: |
+          set -euo pipefail
+          MISSING=()
+          [ -z "${APP_STORE_CONNECT_PRIVATE_KEY}" ] && MISSING+=("APP_STORE_CONNECT_PRIVATE_KEY")
+          [ -z "${CERTIFICATE_PRIVATE_KEY}" ] && MISSING+=("CERTIFICATE_PRIVATE_KEY")
+          [ -z "${GOOGLE_SERVICE_INFO_PLIST_BASE64}" ] && MISSING+=("GOOGLE_SERVICE_INFO_PLIST_BASE64")
+
+          if [ ${#MISSING[@]} -gt 0 ]; then
+            echo "::error::Missing required GitHub Secrets: ${MISSING[*]}"
+            echo "Add them under Repository Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+          # Check AdMob App ID (either via secret or already baked into Info.plist)
+          PLIST_ADMOB_ID=$(/usr/libexec/PlistBuddy -c "Print :GADApplicationIdentifier" ios/Runner/Info.plist 2>/dev/null || echo "")
+          EFFECTIVE_ADMOB_ID="${IOS_ADMOB_APP_ID:-$PLIST_ADMOB_ID}"
+          if [ -z "$EFFECTIVE_ADMOB_ID" ] || [[ "$EFFECTIVE_ADMOB_ID" == *"~0000000000"* ]] || [[ "$EFFECTIVE_ADMOB_ID" != ca-app-pub-*~* ]]; then
+            echo "::error::Provide a live iOS AdMob App ID in GitHub Secret IOS_ADMOB_APP_ID or ios/Runner/Info.plist (format: ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY)."
+            exit 1
+          fi
+
+          if [ -n "${REVENUECAT_APPLE_API_KEY}" ] && [[ "${REVENUECAT_APPLE_API_KEY}" != appl_* ]]; then
+            echo "::error::REVENUECAT_APPLE_API_KEY must start with appl_."
+            exit 1
+          fi
+
+          echo "All required GitHub Secrets validated."
+
+      - name: Set up Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install Dart dependencies & run verification
+        run: |
+          flutter --version
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Inject GoogleService-Info.plist & live iOS AdMob App ID
+        env:
+          GOOGLE_SERVICE_INFO_PLIST_BASE64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+          IOS_ADMOB_APP_ID: ${{ secrets.IOS_ADMOB_APP_ID }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GOOGLE_SERVICE_INFO_PLIST_BASE64" | tr -d '\r\n ' | base64 --decode > ios/Runner/GoogleService-Info.plist
+          plutil -lint ios/Runner/GoogleService-Info.plist
+
+          if [ -n "${IOS_ADMOB_APP_ID}" ]; then
+            /usr/libexec/PlistBuddy -c "Set :GADApplicationIdentifier ${IOS_ADMOB_APP_ID}" ios/Runner/Info.plist
+          fi
+          plutil -lint ios/Runner/Info.plist
+          echo "Injected Firebase config and verified live iOS AdMob App ID."
+
+      - name: Install Codemagic CLI Tools
+        run: pip3 install --break-system-packages codemagic-cli-tools || pip3 install codemagic-cli-tools
+
+      - name: Initialize Keychain & Fetch Signing Files via App Store Connect API
+        env:
+          APP_STORE_CONNECT_KEY_IDENTIFIER: "RLC854665V"
+          APP_STORE_CONNECT_ISSUER_ID: "4223b6d9-b8e2-445c-b1bd-a523e64d38ee"
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+          CERTIFICATE_PRIVATE_KEY: ${{ secrets.CERTIFICATE_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+
+          printf '%s\n' "$CERTIFICATE_PRIVATE_KEY" > "$RUNNER_TEMP/certificate_private_key.pem"
+          chmod 600 "$RUNNER_TEMP/certificate_private_key.pem"
+
+          keychain initialize
+
+          PROFILES_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
+          XCODE_USER_PROFILES="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+          mkdir -p "$PROFILES_DIR" "$XCODE_USER_PROFILES"
+
+          # Automatically fetch existing Distribution Cert & fetch/create App Store Profile for com.multicoin.cloudhub
+          app-store-connect fetch-signing-files "com.multicoin.cloudhub" \
+            --type IOS_APP_STORE \
+            --create \
+            --certificate-key "@file:$RUNNER_TEMP/certificate_private_key.pem"
+
+          keychain add-certificates
+
+          echo "=== Active Signing Identities in Keychain ==="
+          security find-identity -v -p codesigning || true
+
+          HAS_PUSH="false"
+          while IFS= read -r p; do
+            [ -f "$p" ] || continue
+            TMP_PLIST=$(mktemp)
+            security cms -D -i "$p" > "$TMP_PLIST" 2>/dev/null || true
+            UUID=$(/usr/libexec/PlistBuddy -c 'Print :UUID' "$TMP_PLIST" 2>/dev/null || true)
+            NAME=$(/usr/libexec/PlistBuddy -c 'Print :Name' "$TMP_PLIST" 2>/dev/null || true)
+            APS_ENV=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:aps-environment' "$TMP_PLIST" 2>/dev/null || true)
+            APP_ID=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifier' "$TMP_PLIST" 2>/dev/null || true)
+            rm -f "$TMP_PLIST"
+
+            echo "Profile: $NAME ($UUID) -> $APP_ID"
+            if [[ "$APP_ID" == *.com.multicoin.cloudhub ]] && [ -n "$APS_ENV" ]; then
+              HAS_PUSH="true"
+            fi
+
+            if [ -n "$UUID" ] && [[ ! "$UUID" =~ "/" ]]; then
+              [ "$p" = "$PROFILES_DIR/$UUID.mobileprovision" ] || cp -f "$p" "$PROFILES_DIR/$UUID.mobileprovision"
+              [ "$p" = "$XCODE_USER_PROFILES/$UUID.mobileprovision" ] || cp -f "$p" "$XCODE_USER_PROFILES/$UUID.mobileprovision"
+            fi
+          done < <(find "$HOME" -name "*.mobileprovision" 2>/dev/null)
+
+          if [ "$HAS_PUSH" = "true" ]; then
+            cat > ios/Runner/Runner.entitlements << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>aps-environment</key>
+            <string>production</string>
+          </dict>
+          </plist>
+          EOF
+            /usr/libexec/PlistBuddy -c "Delete :UIBackgroundModes" ios/Runner/Info.plist 2>/dev/null || true
+            /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes array" ios/Runner/Info.plist
+            /usr/libexec/PlistBuddy -c "Add :UIBackgroundModes:0 string remote-notification" ios/Runner/Info.plist
+            echo "Enabled Push Notifications entitlement + remote-notification background mode."
+          else
+            echo "No aps-environment in profile; building cleanly without Push entitlement."
+          fi
+
+          echo "HAS_PUSH=$HAS_PUSH" >> "$GITHUB_ENV"
+
+      - name: Install CocoaPods dependencies
+        run: |
+          set -euo pipefail
+          flutter precache --ios
+          flutter build ios --release --no-codesign --config-only
+          cd ios
+          pod install --repo-update
+
+      - name: Bundle GoogleService-Info.plist & apply Xcode signing profiles
+        run: |
+          set -euo pipefail
+
+          POD_RUBY=$(head -n 1 "$(which pod)" | sed 's/^#!//' | awk '{print $1}')
+          if [ -n "$POD_RUBY" ] && [ -x "$POD_RUBY" ] && "$POD_RUBY" -e "require 'xcodeproj'" 2>/dev/null; then
+            RUBY_BIN="$POD_RUBY"
+          else
+            RUBY_BIN="ruby"
+            if ! "$RUBY_BIN" -e "require 'xcodeproj'" 2>/dev/null; then
+              gem install --user-install xcodeproj --no-document
+              export GEM_HOME="$(ruby -e 'puts Gem.user_dir')"
+              export PATH="$GEM_HOME/bin:$PATH"
+            fi
+          fi
+
+          "$RUBY_BIN" << 'RUBY'
+          require 'xcodeproj'
+
+          project = Xcodeproj::Project.open('ios/Runner.xcodeproj')
+          runner_target = project.targets.find { |t| t.name == 'Runner' }
+          raise 'Runner target not found' unless runner_target
+          runner_group = project.main_group.find_subpath('Runner', false) || project.main_group
+
+          unless runner_target.resources_build_phase.files_references.any? { |f| f.path == 'GoogleService-Info.plist' }
+            gs_ref = runner_group.files.find { |f| f.path == 'GoogleService-Info.plist' } ||
+                     runner_group.new_file('GoogleService-Info.plist')
+            runner_target.resources_build_phase.add_file_reference(gs_ref, true)
+            puts 'Bundled GoogleService-Info.plist into Runner Resources.'
+          end
+
+          if ENV['HAS_PUSH'] == 'true' && File.exist?('ios/Runner/Runner.entitlements')
+            unless runner_group.files.any? { |f| f.path == 'Runner.entitlements' }
+              runner_group.new_file('Runner.entitlements')
+            end
+            runner_target.build_configurations.each do |cfg|
+              cfg.build_settings['CODE_SIGN_ENTITLEMENTS'] = 'Runner/Runner.entitlements'
+            end
+            puts 'Attached Runner.entitlements to Runner target.'
+          end
+
+          project.save
+          RUBY
+
+          xcode-project use-profiles --warn-only || xcode-project use-profiles
+          if [ -f "$HOME/export_options.plist" ]; then
+            echo "=== Generated export_options.plist ==="
+            cat "$HOME/export_options.plist"
+          fi
+
+      - name: Build signed iOS IPA
+        env:
+          REVENUECAT_APPLE_API_KEY: ${{ secrets.REVENUECAT_APPLE_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          PUBSPEC_VER=$(grep '^version:' pubspec.yaml | awk '{print $2}')
+          DEFAULT_NAME="${PUBSPEC_VER%%+*}"
+          FINAL_BUILD_NAME="${{ inputs.build_name }}"
+          [ -z "$FINAL_BUILD_NAME" ] && FINAL_BUILD_NAME="$DEFAULT_NAME"
+
+          FINAL_BUILD_NUMBER="${{ inputs.build_number }}"
+          [ -z "$FINAL_BUILD_NUMBER" ] && FINAL_BUILD_NUMBER="${{ github.run_number }}"
+
+          EXTRA_ARGS=()
+          if [ -f "$HOME/export_options.plist" ]; then
+            EXTRA_ARGS+=("--export-options-plist=$HOME/export_options.plist")
+          fi
+          if [ -n "${REVENUECAT_APPLE_API_KEY:-}" ]; then
+            EXTRA_ARGS+=("--dart-define=REVENUECAT_APPLE_API_KEY=${REVENUECAT_APPLE_API_KEY}")
+          fi
+
+          echo "Building MultiCoin iOS v${FINAL_BUILD_NAME} (build ${FINAL_BUILD_NUMBER})..."
+          flutter build ipa --release \
+            --no-tree-shake-icons \
+            --build-name="$FINAL_BUILD_NAME" \
+            --build-number="$FINAL_BUILD_NUMBER" \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}
+
+          ls -lh build/ios/ipa/
+
+      - name: Upload signed IPA as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: multicoin-ios-ipa-run-${{ github.run_number }}
+          path: build/ios/ipa/*.ipa
+          retention-days: 14
+
+      - name: Publish IPA to App Store Connect / TestFlight
+        if: ${{ inputs.upload_to_app_store == true }}
+        env:
+          APP_STORE_CONNECT_KEY_IDENTIFIER: "RLC854665V"
+          APP_STORE_CONNECT_ISSUER_ID: "4223b6d9-b8e2-445c-b1bd-a523e64d38ee"
+          APP_STORE_CONNECT_PRIVATE_KEY: ${{ secrets.APP_STORE_CONNECT_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          IPA_PATH=$(find build/ios/ipa -name "*.ipa" | head -n 1)
+          if [ -z "$IPA_PATH" ]; then
+            echo "::error::No IPA file found in build/ios/ipa!"
+            exit 1
+          fi
+          echo "Publishing $IPA_PATH to App Store Connect / TestFlight..."
+          app-store-connect publish --path "$IPA_PATH"
+          echo "Upload complete! Check App Store Connect -> TestFlight in 5-15 minutes."
+
+      - name: Clean up temporary signing files
+        if: always()
+        run: |
+          rm -rf "$RUNNER_TEMP/certificate_private_key.pem" \
+                 ios/Runner/GoogleService-Info.plist \
+                 ios/Runner/Runner.entitlements

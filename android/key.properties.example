@@ -1,0 +1,7 @@
+# Rename to key.properties and fill in MultiCoin's release signing keystore & live AdMob App ID.
+# Never commit android/key.properties or *.jks files to version control.
+storePassword=YOUR_KEYSTORE_PASSWORD
+keyPassword=YOUR_KEY_PASSWORD
+keyAlias=multicoin
+storeFile=multicoin_release.jks
+admobAppId=ca-app-pub-XXXXXXXXXXXXXXXX~YYYYYYYYYY
